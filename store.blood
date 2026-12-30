@@ -1,0 +1,51 @@
+namespace tasks
+
+/// Why well-formed JSON is still not a board this program could have written.
+@derive(Copy, Eq, Show)
+pub enum Board.Defect {
+    ZeroId
+    ZeroNextId
+    DuplicateId { id: u64 }
+    IdOutOfOrder { id: u64 }
+    IdNotBelowNext { id: u64 }
+    BadText { id: u64 }
+}
+
+/// Whether `raw` is exactly what `add` would have stored for `field`.
+priv fn is_clean(field: Board.Field, raw: str) -> bool {
+    let cleaned: Option<str> = try clean(field, raw)
+    cleaned is .Some(text) && text == raw
+}
+
+priv fn verify(b: Board) fails { Board.Defect } {
+    if b.next_id == 0 { fail .ZeroNextId }
+    // Ids only ever grow along the list, so one comparison finds repeats without hashing
+    // values read from a file.
+    let previous: u64 = 0
+    for task in b.tasks {
+        let id = task.id
+        if id == 0 { fail .ZeroId }
+        if id >= b.next_id { fail .IdNotBelowNext { id } }
+        if id == previous { fail .DuplicateId { id } }
+        if id < previous { fail .IdOutOfOrder { id } }
+        previous = id
+        if !is_clean(.Title, task.title) { fail .BadText { id } }
+        if task.description is .Some(text) && !is_clean(.Description, text) { fail .BadText { id } }
+    }
+}
+
+/// Reads and verifies the board at `path`. A file that does not exist is an empty board.
+pub fn load(path: str) -> Board needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Board.Defect } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return Board.new(),
+        e => fail e,
+    }
+    let board = std.json.decode<Board>(text)?
+    verify(board)?
+    board
+}
+
+/// Durably replaces the file at `path`, so a crash leaves the old board or the new one.
+pub fn save(path: str, board: Board) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_durable(path, std.json.encode(board), .Stable)?
+}

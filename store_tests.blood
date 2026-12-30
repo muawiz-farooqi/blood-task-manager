@@ -1,0 +1,80 @@
+namespace tasks
+
+/// What `load` makes of a file holding `text`: a defect, `"json"`, or `"ok"`.
+priv fn verdict(text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("probe.json", text)?
+    try {
+        let _ = load("probe.json")?
+        "ok"
+    } catch {
+        std.json.Bad { .. } => "json",
+        Board.Defect.ZeroId => "zero id",
+        Board.Defect.ZeroNextId => "zero next id",
+        Board.Defect.DuplicateId { id } => "duplicate $id",
+        Board.Defect.IdOutOfOrder { id } => "out of order $id",
+        Board.Defect.IdNotBelowNext { id } => "not below next $id",
+        Board.Defect.BadText { id } => "bad text $id",
+        e => fail e,
+    }
+}
+
+priv fn row(id: str, title: str) -> str {
+    "{\"id\":$id,\"title\":\"$title\",\"description\":null,\"status\":\"Pending\"}"
+}
+
+test "a missing file is an empty board" {
+    provide { std.sys.MemFs } {
+        let b = load("absent.json")?
+        assert b.tasks.is_empty()
+        assert b.next_id == 1
+    }
+}
+
+test "a board survives a restart" {
+    provide { std.sys.MemFs } {
+        let before = Board.new()
+        let _ = before.add("Say \"hi\" \\ café", .Some("note"))?
+        let _ = before.add("second", .None)?
+        before.complete(1)?
+        before.delete(2)?
+        save("t.json", before)?
+        let after = load("t.json")?
+        assert after.next_id == 3
+        assert after.tasks.len() == 1
+        assert after.tasks[0].title == "Say \"hi\" \\ café"
+        assert after.tasks[0].description == .Some("note")
+        assert after.tasks[0].status == .Completed
+    }
+}
+
+test "malformed files are refused" {
+    provide { std.sys.MemFs } {
+        for text in [
+            "",
+            "not json",
+            "[]",
+            "{\"next_id\":1}",
+            "{\"next_id\":-1,\"tasks\":[]}",
+            "{\"next_id\":1,\"tasks\":[],\"extra\":0}",
+            "{\"next_id\":2,\"tasks\":[{\"id\":1,\"title\":\"a\",\"status\":\"Done\"}]}",
+            "{\"next_id\":2,\"tasks\":[{\"id\":1,\"title\":\"a\",\"descripton\":\"x\",\"status\":\"Pending\"}]}",
+        ] {
+            assert verdict(text)? == "json"
+        }
+    }
+}
+
+test "impossible ids and text are refused" {
+    provide { std.sys.MemFs } {
+        let one = row("1", "a")
+        assert verdict("{\"next_id\":2,\"tasks\":[$one]}")? == "ok"
+        assert verdict("{\"next_id\":3,\"tasks\":[$one,$one]}")? == "duplicate 1"
+        assert verdict("{\"next_id\":3,\"tasks\":[${row("2", "b")},$one]}")? == "out of order 1"
+        assert verdict("{\"next_id\":1,\"tasks\":[$one]}")? == "not below next 1"
+        assert verdict("{\"next_id\":0,\"tasks\":[]}")? == "zero next id"
+        assert verdict("{\"next_id\":2,\"tasks\":[${row("0", "a")}]}")? == "zero id"
+        for title in ["", " a", "a ", "a\\nb"] {
+            assert verdict("{\"next_id\":2,\"tasks\":[${row("1", title)}]}")? == "bad text 1"
+        }
+    }
+}

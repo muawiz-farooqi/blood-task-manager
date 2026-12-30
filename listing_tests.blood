@@ -1,0 +1,27 @@
+namespace tasks
+
+priv fn mixed() -> Board {
+    Board {
+        next_id: 4,
+        tasks: [
+            Task { id: 1, title: "one", description: .None, status: .Pending },
+            Task { id: 2, title: "two", description: .Some("details"), status: .Completed },
+            Task { id: 3, title: "three", description: .None, status: .Pending },
+        ],
+    }
+}
+
+test "lists every task oldest first" {
+    assert render(mixed(), .All) == "#1 [ ] one\n#2 [x] two\n    details\n#3 [ ] three\n"
+}
+
+test "filters by status" {
+    assert render(mixed(), .Pending) == "#1 [ ] one\n#3 [ ] three\n"
+    assert render(mixed(), .Completed) == "#2 [x] two\n    details\n"
+}
+
+test "names the empty view" {
+    assert render(Board.new(), .All) == "No tasks.\n"
+    assert render(Board.new(), .Pending) == "No pending tasks.\n"
+    assert render(Board.new(), .Completed) == "No completed tasks.\n"
+}

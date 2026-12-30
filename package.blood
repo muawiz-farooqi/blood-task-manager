@@ -1,0 +1,6 @@
+Package {
+    name: "tasks"
+    version: "0.1.0"
+    entry: "tasks.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+}

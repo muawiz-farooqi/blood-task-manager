@@ -1,0 +1,8 @@
+namespace tasks
+
+/// The task file, in the folder the command is run from.
+priv const DATA_FILE: str = "tasks.json"
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    run(std.os.args(), DATA_FILE)
+}

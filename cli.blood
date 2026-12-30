@@ -1,0 +1,107 @@
+namespace tasks
+
+/// A personal task list kept in one file.
+@derive(cli.Command)
+@cli.Command(name: "tasks")
+pub enum Command {
+    /// Add a task.
+    Add {
+        @cli.Command(positional: true)
+        title: str,
+        @cli.Command(short: "d", long: "description", help: "Longer notes")
+        description: Option<str>,
+    },
+    /// Show tasks.
+    List {
+        @cli.Command(long: "completed", help: "Only completed tasks", conflicts: "pending")
+        completed: bool,
+        @cli.Command(long: "pending", help: "Only pending tasks")
+        pending: bool,
+    },
+    /// Mark a task completed.
+    Complete {
+        @cli.Command(positional: true)
+        id: u64,
+    },
+    /// Delete a task.
+    Delete {
+        @cli.Command(positional: true)
+        id: u64,
+    },
+}
+
+/// How long a change waits for another command to finish with the file.
+priv const LOCK_WAIT_SECONDS: i64 = 5
+
+/// Loads the board, applies `change` and saves, returning what `change` says. The file stays
+/// locked from load to save, so concurrent commands cannot lose each other's changes.
+priv fn update<E>(path: str, change: |mut Board| -> str fails E) -> str needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Board.Defect, E } {
+    let lock = std.sys.Fs.lock_path_within(path, std.time.seconds(LOCK_WAIT_SECONDS))?
+    defer std.sys.Fs.Lock.release(move lock)
+    let board = load(path)?
+    let message = change(mut board)?
+    save(path, board)?
+    message
+}
+
+/// Runs `command` against the board at `path` and returns what to print.
+priv fn apply(command: Command, path: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad, Board.Defect, Board.Error } {
+    match command {
+        // Only reads, and `save` swaps in a whole file, so it needs no lock or write access.
+        .List { completed, pending } => {
+            let filter: Filter = if completed { .Completed } else if pending { .Pending } else { .All }
+            render(load(path)?, filter)
+        }
+        .Add { title, description } => update<Board.Error>(path) { board =>
+            "Added task #${board.add(title, description)?}\n"
+        }?,
+        .Complete { id } => update<Board.Error>(path) { board =>
+            board.complete(id)?
+            "Completed task #$id\n"
+        }?,
+        .Delete { id } => update<Board.Error>(path) { board =>
+            board.delete(id)?
+            "Deleted task #$id\n"
+        }?,
+    }
+}
+
+priv fn Board.Field.label(f: Board.Field) -> str {
+    match f {
+        .Title => "title",
+        .Description => "description",
+    }
+}
+
+priv fn complain(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("error: $message")
+    1
+}
+
+/// Runs one command line against the board at `path` and returns the exit code:
+/// 0 on success, 1 when refused or a file or stream fails, 2 on bad usage.
+pub fn run(args: Vec<str>, path: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let output = try {
+        apply(cli.parse<Command>(args)?, path)?
+    } catch {
+        Board.Error.Blank { field } => return complain("the ${field.label()} must not be blank"),
+        Board.Error.TooLong { field, max } => return complain("the ${field.label()} is longer than $max characters"),
+        Board.Error.Unprintable { field } => return complain("the ${field.label()} must be one line of printable text"),
+        Board.Error.NoSuchTask { id } => return complain("there is no task #$id"),
+        Board.Error.AlreadyCompleted { id } => return complain("task #$id is already completed"),
+        Board.Error.IdsExhausted => return complain("no task ids are left"),
+        Board.Defect.ZeroId | Board.Defect.ZeroNextId | Board.Defect.DuplicateId { .. } | Board.Defect.IdOutOfOrder { .. } | Board.Defect.IdNotBelowNext { .. } | Board.Defect.BadText { .. } => return complain("$path holds impossible task data; it was left unchanged"),
+        std.json.Bad { .. } => return complain("$path is not a task file; it was left unchanged"),
+        std.Malformed { .. } => return complain("$path is not valid UTF-8; it was left unchanged"),
+        std.sys.IoError { kind: .TimedOut, .. } => return complain("another command is still using $path; try again"),
+        std.sys.IoError { kind, .. } => return complain("could not access $path ($kind)"),
+        usage => return cli.report(usage),
+    }
+    // Printed outside the block above: by now any change is already saved.
+    try {
+        std.sys.Stdio.write_out(output)?
+        0
+    } catch {
+        std.sys.IoError { .. } => complain("could not print the result; any change was saved"),
+    }
+}

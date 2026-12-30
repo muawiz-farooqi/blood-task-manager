@@ -1,0 +1,109 @@
+namespace tasks
+
+/// Longest accepted title, in Unicode scalar values.
+pub const MAX_TITLE_CHARS: u64 = 200
+
+/// Longest accepted description, in Unicode scalar values.
+pub const MAX_DESCRIPTION_CHARS: u64 = 2000
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Status {
+    Pending
+    Completed
+}
+
+/// Which piece of task text an error is about.
+@derive(Copy, Eq, Show)
+pub enum Board.Field {
+    Title
+    Description
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Task {
+    pub id: u64
+    pub title: str
+    pub description: Option<str>
+    pub status: Status
+}
+
+/// All tasks, oldest first. `next_id` only grows; `u64.MAX` means no id is left.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Board {
+    pub next_id: u64
+    pub tasks: Vec<Task>
+}
+
+/// Why a board operation was refused. A refused operation changes nothing.
+@derive(Copy, Eq, Show)
+pub enum Board.Error {
+    Blank { field: Board.Field }
+    TooLong { field: Board.Field, max: u64 }
+    Unprintable { field: Board.Field }
+    NoSuchTask { id: u64 }
+    AlreadyCompleted { id: u64 }
+    IdsExhausted
+}
+
+/// Whether `c` puts a mark on screen. Whitespace and zero-width characters do not, nor do
+/// the few listed here, which take up width but draw nothing: the soft hyphen, the Hangul
+/// fillers and the blank braille pattern.
+priv fn is_visible(c: std.text.Char) -> bool {
+    !std.text.is_whitespace(c) && std.text.char_width(c) > 0
+        && c != 0xAD && c != 0x115F && c != 0x2800 && c != 0x3164 && c != 0xFFA0
+}
+
+/// The trimmed form of `raw`, if it is acceptable text for `field`.
+priv fn clean(field: Board.Field, raw: str) -> str fails { Board.Error } {
+    let text = raw.trim()
+    let max = match field {
+        .Title => MAX_TITLE_CHARS,
+        .Description => MAX_DESCRIPTION_CHARS,
+    }
+    let count: u64 = 0
+    let visible = false
+    for c in text.chars() {
+        if std.text.is_term_hazard(c) { fail .Unprintable { field } }
+        if is_visible(c) { visible = true }
+        count += 1
+    }
+    // Invisible characters are fine beside visible ones (emoji need joiners), not on their own.
+    if !visible { fail .Blank { field } }
+    if count > max { fail .TooLong { field, max } }
+    text
+}
+
+pub fn Board.new() -> Board { Board { next_id: 1, tasks: [] } }
+
+/// Adds a pending task and returns its id.
+pub fn Board.add(mut b: Board, title: str, description: Option<str>) -> u64 fails { Board.Error } {
+    let heading = clean(.Title, title)?
+    let notes: Option<str> = if description is .Some(raw) { .Some(clean(.Description, raw)?) } else { .None }
+    if b.next_id == std.u64.MAX { fail .IdsExhausted }
+    let id = b.next_id
+    b.next_id += 1
+    b.tasks.push(Task { id, title: move heading, description: move notes, status: .Pending })
+    id
+}
+
+priv fn Board.position(b: Board, id: u64) -> u64 fails { Board.Error } {
+    let .Some(i) = b.tasks.find_index { t => t.id == id } else { fail .NoSuchTask { id } }
+    i
+}
+
+/// Marks a pending task completed.
+pub fn Board.complete(mut b: Board, id: u64) fails { Board.Error } {
+    let i = b.position(id)?
+    if b.tasks[i].status == .Completed { fail .AlreadyCompleted { id } }
+    b.tasks[i].status = .Completed
+}
+
+/// Removes a task. Its id is not issued again.
+pub fn Board.delete(mut b: Board, id: u64) fails { Board.Error } {
+    let i = b.position(id)?
+    let _ = b.tasks.remove(i) catch {
+        std.NotFound { .. } => fail .NoSuchTask { id },
+    }
+}

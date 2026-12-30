@@ -1,0 +1,14 @@
+# Private data: the app writes tasks here, in the folder it is run from
+tasks.json
+.tasks.json.lock
+
+# Build output and Blood's local store
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/tasks

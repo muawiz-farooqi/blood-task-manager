@@ -1,0 +1,118 @@
+namespace tasks
+
+priv fn refusal(title: str, description: Option<str>) -> Option<Board.Error> {
+    let b = Board.new()
+    let added = try b.add(title, description)
+    assert added.is_err() == b.tasks.is_empty()
+    added.err()
+}
+
+test "add stores a pending task and numbers from one" {
+    let b = Board.new()
+    assert b.add("  Write report  ", .None)? == 1
+    assert b.add("Call Sam", .Some(" about Friday "))? == 2
+    assert b.tasks.len() == 2
+    assert b.tasks[0].title == "Write report"
+    assert b.tasks[0].description == .None
+    assert b.tasks[0].status == .Pending
+    assert b.tasks[1].description == .Some("about Friday")
+}
+
+test "add refuses blank text" {
+    assert refusal("", .None) == .Some(.Blank { field: .Title })
+    assert refusal(" \t\n ", .None) == .Some(.Blank { field: .Title })
+    assert refusal("ok", .Some("  ")) == .Some(.Blank { field: .Description })
+}
+
+test "add refuses control characters and line separators" {
+    for bad in ["a\nb", "a\0b", "a\x7fb", "a\u{9b}b", "a\u{2028}b", "a\u{202e}b", "a\u{2066}b"] {
+        assert refusal(bad, .None) == .Some(.Unprintable { field: .Title })
+        assert refusal("ok", .Some(bad.clone())) == .Some(.Unprintable { field: .Description })
+    }
+}
+
+test "length limits count characters, not bytes" {
+    let title = "é".repeat(MAX_TITLE_CHARS)
+    let description = "x".repeat(MAX_DESCRIPTION_CHARS)
+    assert refusal(title, .Some(description.clone())) == .None
+    assert refusal("${title}a", .None) == .Some(.TooLong { field: .Title, max: MAX_TITLE_CHARS })
+    assert refusal("t", .Some("${description}a")) == .Some(.TooLong { field: .Description, max: MAX_DESCRIPTION_CHARS })
+}
+
+test "the last id is usable once and then ids are exhausted" {
+    let b = Board { next_id: std.u64.MAX - 1, tasks: [] }
+    assert b.add("last", .None)? == std.u64.MAX - 1
+    let r: Option<u64> = try b.add("one more", .None)
+    assert r.is_none()
+    assert b.tasks.len() == 1
+    assert b.next_id == std.u64.MAX
+}
+
+priv fn two_tasks() -> Board fails { Board.Error } {
+    let b = Board.new()
+    let _ = b.add("first", .None)?
+    let _ = b.add("second", .None)?
+    b
+}
+
+test "complete changes only the chosen task" {
+    let b = two_tasks()?
+    b.complete(2)?
+    assert b.tasks[0].status == .Pending
+    assert b.tasks[1].status == .Completed
+}
+
+test "complete refuses unknown ids and repeats" {
+    let b = two_tasks()?
+    for id in [0u64, 3, std.u64.MAX] {
+        let r = try b.complete(id)
+        assert r.err() == .Some(.NoSuchTask { id })
+    }
+    b.complete(1)?
+    let again = try b.complete(1)
+    assert again.err() == .Some(.AlreadyCompleted { id: 1 })
+}
+
+test "delete removes one task, keeps order and retires its id" {
+    let b = two_tasks()?
+    let _ = b.add("third", .None)?
+    b.delete(2)?
+    assert b.tasks.len() == 2
+    assert b.tasks[0].id == 1
+    assert b.tasks[1].id == 3
+    b.delete(3)?
+    assert b.add("fourth", .None)? == 4
+}
+
+test "delete refuses unknown and already deleted ids" {
+    let b = two_tasks()?
+    b.delete(1)?
+    for id in [1u64, 0, 9] {
+        let r = try b.delete(id)
+        assert r.err() == .Some(.NoSuchTask { id })
+    }
+    assert b.tasks.len() == 1
+}
+
+test "text made only of Unicode spaces is blank" {
+    for blank in ["\u{a0}", "\u{3000}", "\u{2003}\u{202f}", " \u{1680} "] {
+        assert refusal(blank, .None) == .Some(.Blank { field: .Title })
+        assert refusal("ok", .Some(blank.clone())) == .Some(.Blank { field: .Description })
+    }
+    assert refusal("a\u{a0}b", .None) == .None
+}
+
+test "text with nothing visible is blank" {
+    for blank in ["\u{200b}", "\u{feff}\u{2060}", "\u{ad}", "\u{3164}", "\u{2800}", "\u{301}", "\u{200d} \u{fe0f}"] {
+        assert refusal(blank, .None) == .Some(.Blank { field: .Title })
+        assert refusal("ok", .Some(blank.clone())) == .Some(.Blank { field: .Description })
+    }
+}
+
+test "invisible characters are kept beside visible ones" {
+    let family = "\u{1f468}\u{200d}\u{1f469}"
+    let b = Board.new()
+    let _ = b.add(family, .Some("a\u{200b}b"))?
+    assert b.tasks[0].title == family
+    assert b.tasks[0].description == .Some("a\u{200b}b")
+}

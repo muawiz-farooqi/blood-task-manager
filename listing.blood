@@ -1,0 +1,40 @@
+namespace tasks
+
+/// Which tasks a listing shows.
+@derive(Copy, Eq)
+pub enum Filter {
+    All
+    Pending
+    Completed
+}
+
+priv fn Filter.accepts(f: Filter, status: Status) -> bool {
+    match f {
+        .All => true,
+        .Pending => status == .Pending,
+        .Completed => status == .Completed,
+    }
+}
+
+/// The tasks `filter` accepts, one `#id [mark] title` line each, oldest first, with any
+/// description indented below. Says so when there are none.
+pub fn render(b: Board, filter: Filter) -> str {
+    let out = ""
+    for task in b.tasks {
+        if !filter.accepts(task.status) { continue }
+        let mark = match task.status {
+            .Pending => " ",
+            .Completed => "x",
+        }
+        out.push("#${task.id} [$mark] ${task.title}\n")
+        if task.description is .Some(text) { out.push("    $text\n") }
+    }
+    if out.is_empty() {
+        out.push(match filter {
+            .All => "No tasks.\n",
+            .Pending => "No pending tasks.\n",
+            .Completed => "No completed tasks.\n",
+        })
+    }
+    out
+}

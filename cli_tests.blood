@@ -1,0 +1,90 @@
+namespace tasks
+
+test "add, complete, filter and delete across separate runs" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        assert run(["add", "Write report", "-d", "due Friday"], "t.json") == 0
+        assert run(["add", "Call Sam"], "t.json") == 0
+        assert run(["complete", "1"], "t.json") == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run(["list"], "t.json") == 0
+        assert run(["list", "--pending"], "t.json") == 0
+        assert run(["list", "--completed"], "t.json") == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "#1 [x] Write report\n    due Friday\n#2 [ ] Call Sam\n#2 [ ] Call Sam\n#1 [x] Write report\n    due Friday\n"
+        assert run(["delete", "1"], "t.json") == 0
+        let board = load("t.json")?
+        assert board.tasks.len() == 1
+        assert board.tasks[0].id == 2
+    }
+}
+
+test "refused requests explain why and leave the file alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        assert run(["add", "only"], "t.json") == 0
+        assert run(["complete", "1"], "t.json") == 0
+        let before = std.sys.Fs.read_text("t.json")?
+        let refused: Vec<Vec<str>> = [["complete", "1"], ["complete", "7"], ["delete", "0"], ["add", "  "], ["add", "ok", "-d", ""]]
+        for args in refused {
+            assert run(args, "t.json") == 1
+        }
+        assert std.sys.Fs.read_text("t.json")? == before
+        let errors = std.sys.Stdio.Capture.stderr_text()?
+        assert errors.contains("task #1 is already completed")
+        assert errors.contains("there is no task #7")
+        assert errors.contains("the title must not be blank")
+        assert errors.contains("the description must not be blank")
+    }
+}
+
+test "bad command lines exit 2 and create no file" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let usage: Vec<Vec<str>> = [[], ["frob"], ["add"], ["complete"], ["complete", "one"], ["delete", "-1"], ["delete", "18446744073709551616"], ["list", "--completed", "--pending"]]
+        for args in usage {
+            assert run(args, "t.json") == 2
+        }
+        assert !std.sys.Fs.exists("t.json")?
+    }
+}
+
+test "a damaged file is reported and never overwritten" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        for text in ["garbage", "{\"next_id\":0,\"tasks\":[]}"] {
+            std.sys.write_text("t.json", text)?
+            assert run(["add", "x"], "t.json") == 1
+            assert std.sys.Fs.read_text("t.json")? == text
+        }
+    }
+}
+
+test "a file locked by another command is not touched" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let lock = std.sys.Fs.lock_path("t.json")?
+        defer std.sys.Fs.Lock.release(move lock)
+        assert run(["add", "x"], "t.json") == 1
+        assert !std.sys.Fs.exists("t.json")?
+    }
+}
+
+test "a failed print still keeps the change" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.BrokenPipe } {
+        assert run(["add", "kept"], "t.json") == 1
+        assert load("t.json")?.tasks.len() == 1
+    }
+}
+
+test "list reads without taking the lock" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        assert run(["add", "x"], "t.json") == 0
+        let lock = std.sys.Fs.lock_path("t.json")?
+        defer std.sys.Fs.Lock.release(move lock)
+        assert run(["list"], "t.json") == 0
+    }
+}
+
+test "waiting for a held lock gives up" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let lock = std.sys.Fs.lock_path("t.json")?
+        defer std.sys.Fs.Lock.release(move lock)
+        assert run(["add", "x"], "t.json") == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("another command is still using t.json")
+    }
+}
